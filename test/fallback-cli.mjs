@@ -17,7 +17,7 @@ const started = Date.now();
 const records = [];
 const frames = [];
 const endpoints = [];
-const labels = ["MAIN_FAIL_NATIVE_FALLBACK", "BACKUP_STILL_WORKS", "BACKUP_SITE_DOWN", "BACKUP_RECOVERED"];
+const labels = ["MAIN_FAIL_NATIVE_FALLBACK", "BACKUP_STILL_WORKS", "BACKUP_SITE_DOWN", "BACKUP_RECOVERED", "BACKUP_JSON_ERROR"];
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 const record = (kind, data = {}) => {
   const line = JSON.stringify({ at: Date.now() - started, kind, ...data });
@@ -30,7 +30,7 @@ await mkdir(evidence, { recursive: true });
 const work = await mkdtemp(join(tmpdir(), "wakeguard-fallback-"));
 
 async function endpoint(name, model) {
-  const state = { healthy: true, quota: false, gets: [], posts: [] };
+  const state = { healthy: true, quota: false, jsonFailure: false, gets: [], posts: [] };
   const html = "<html><body>503 Service Unavailable</body></html>";
   const server = createServer(async (req, res) => {
     let raw = "";
@@ -44,15 +44,15 @@ async function endpoint(name, model) {
       const body = JSON.parse(raw);
       const users = (body.messages ?? []).filter((message) => message.role === "user").flatMap((message) =>
         typeof message.content === "string" ? [message.content] : message.content.filter((part) => part.type === "text").map((part) => part.text));
-      const status = state.quota ? 429 : state.healthy ? 200 : 503;
+      const status = state.quota ? 429 : state.jsonFailure ? 503 : state.healthy ? 200 : 503;
       state.posts.push({ at: Date.now() - started, status, model: body.model, labels: users.filter((text) => labels.includes(text)) });
       if (status === 429) {
         // A long Retry-After selects OMP's real fallback instead of waiting.
         res.writeHead(429, { "content-type": "application/json", "retry-after": "3600" });
         res.end(JSON.stringify({ error: { message: "Rate limit exceeded for primary model", type: "rate_limit_error" } }));
       } else if (status === 503) {
-        res.writeHead(503, { "content-type": "text/html", "retry-after": "0" });
-        res.end(html);
+        res.writeHead(503, { "content-type": state.jsonFailure ? "application/json" : "text/html", "retry-after": "0" });
+        res.end(state.jsonFailure ? JSON.stringify({ detail: "temporary backend problem" }) : html);
       } else {
         res.writeHead(200, { "content-type": "text/event-stream" });
         res.end(`data: ${JSON.stringify({
@@ -147,7 +147,7 @@ try {
   await writeFile(join(agent, "config.yml"), JSON.stringify(settings));
   const command = executable ?? "bun";
   const args = executable ? [] : [join(root, "node_modules", "@oh-my-pi", "pi-coding-agent", "dist", "cli.js")];
-  args.push("--mode", "rpc", "--no-extensions", "--no-skills", "--no-tools", "--no-session", "--no-rules",
+  args.push("--mode", "rpc", "--no-extensions", "--no-skills", "--tools", "", "--no-session", "--no-rules",
     "-e", extension, "-e", join(here, "fixtures", "fallback-host.ts"), "--thinking", "off", "--wakeguard-interval", "1000");
   record("LAUNCH", { command, args, agent, ports: endpoints.map((item) => item.port) });
   child = spawn(command, args, { cwd: work, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: {
@@ -206,6 +206,14 @@ try {
   record("NATIVE_FALLBACK", { primaryPosts: primary.state.posts, backupPosts: backup.state.posts });
   await settled(await prompt(labels[1]));
 
+  const beforeJsonGets = backup.state.gets.length;
+  backup.state.jsonFailure = true;
+  await settled(await prompt(labels[4]), false);
+  backup.state.jsonFailure = false;
+  assert.equal(backup.state.gets.length, beforeJsonGets, "A raw JSON 503 envelope must not trigger outage probes");
+  assert.match((await status()).message, /last failure: api/);
+  record("JSON_503_PASSTHROUGH", { backupGets: backup.state.gets.length });
+
   const primaryGets = primary.state.gets.length;
   const backupGets = backup.state.gets.length;
   backup.state.healthy = false;
@@ -214,6 +222,7 @@ try {
   await settled(bad, false);
   const probing = await status();
   assert.match(probing.message, /state:\s*probing/i);
+  assert.match(probing.message, /last failure: outage/);
   assert.ok(probing.message.includes(`${backup.url}/models`), "Status must target failed backup, not initial primary");
   await wait(() => /^wakeguard probing/.test(footerTexts().at(-1)?.statusText ?? ""), "probing footer entry");
   assert.equal(primary.state.gets.length, primaryGets, "Fallback outage must never probe the old primary");
@@ -269,6 +278,42 @@ try {
   assert.deepEqual(endpoints.map((item) => item.state.gets.length), finalGets);
   assert.deepEqual(endpoints.map((item) => item.state.posts.length), finalPosts);
   record("CURRENT_MODEL_COMMANDS", { autoStatus: automatic.message, explicitStatus: explicit.message, gets: finalGets, posts: finalPosts });
+
+  // Validate the real host EventBus contract independently of PVP internals.
+  const gateEvents = () => fixtureEvents().filter((event) => event.event === "gate_settled");
+  backup.state.healthy = false;
+  await prompt("/fixture-gate outage");
+  assert.equal(fixtureEvents().filter((event) => event.event === "gate_emitted").at(-1)?.assigned, true);
+  await wait(() => backup.state.gets.length >= finalGets[1] + 2, "parked gate probe cadence");
+  assert.equal(gateEvents().length, 0, "An outage must keep the retry parked");
+  assert.match((await status()).message, /parked requests: 1/);
+  backup.state.healthy = true;
+  await wait(() => gateEvents().length === 1, "gate recovery");
+  assert.equal(gateEvents()[0].retry, true);
+  assert.match((await status()).message, /state:\s*sleeping/i);
+
+  const jsonGets = backup.state.gets.length;
+  await prompt("/fixture-gate json");
+  await wait(() => gateEvents().length === 2, "JSON provider error passthrough");
+  assert.equal(gateEvents()[1].retry, true);
+  assert.equal(backup.state.gets.length, jsonGets, "JSON 503 must not start outage probes");
+
+  backup.state.healthy = false;
+  await prompt("/fixture-gate outage");
+  await wait(() => backup.state.gets.length > jsonGets, "abortable parked gate");
+  await prompt("/fixture-gate abort");
+  await wait(() => gateEvents().length === 3, "gate cancellation");
+  assert.equal(gateEvents()[2].retry, false);
+  await notice("/wakeguard off");
+  const cancelledGets = backup.state.gets.length;
+  await prompt("/fixture-gate outage");
+  assert.equal(fixtureEvents().filter((event) => event.event === "gate_emitted").at(-1)?.assigned, false);
+  backup.state.healthy = true;
+  await pause(1200);
+  assert.equal(backup.state.gets.length, cancelledGets, "Cancelled/off gates must not revive");
+  assert.equal(gateEvents().length, 3, "Each gate must settle exactly once");
+  assert.deepEqual(endpoints.map((item) => item.state.posts.length), finalPosts, "Protocol probes must not replay prompts");
+  record("EVENT_BUS_GATES", { outcomes: gateEvents().map((event) => event.retry), offAssigned: false });
 } catch (error) {
   failure = error;
   record("FAILURE", { message: error.message, stack: error.stack });
@@ -299,4 +344,4 @@ try {
   assert.ok(ports.every((item) => item.refused), "Fixture ports must refuse connections after cleanup");
 }
 if (failure) throw failure;
-console.log("PASS real OMP native fallback + backup outage + current-model commands");
+console.log("PASS real OMP native fallback + backup outage + current-model commands + EventBus gates");

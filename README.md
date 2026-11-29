@@ -4,8 +4,8 @@ OMP（oh-my-pi）的模型接口看门狗扩展，是 [pi-wakeguard](https://git
 
 探测、分类与状态机三个模块与 Pi 版为同逻辑独立构建，差异只在宿主表面（OMP 的事件名与 EventBus）；不跨目录共享源文件。
 
-- 包名：`omp-wakeguard`（版本 `0.1.3`），`type: module`，扩展入口 `./src/index.ts`
-- 宿主：`@oh-my-pi/pi-coding-agent`（`peerDependencies`：`>=18.4.1 <19.0.0`；开发依赖 18.4.1）
+- 包名：`omp-wakeguard`（版本 `0.1.4`），`type: module`，扩展入口 `./src/index.ts`
+- 宿主：`@oh-my-pi/pi-coding-agent`（`peerDependencies`：`>=18.4.1 <20.0.0`；开发依赖 19.3.0）
 - 许可：MIT
 
 ---
@@ -129,6 +129,8 @@ URL 推导：取模型 `baseUrl`，剥掉已知端点后缀（`/chat/completions
 
 **响应元数据优先级（按当前 src，不复用上一响应）**：分类时 `status = input.status ?? lastStatus`、`contentType = input.contentType ?? lastContentType`——即 PVP 在同一次失败响应上取证的字段优先，事件缓存的 `lastStatus`/`lastContentType` 只是无 PVP 时的兜底；有 PVP 时 PVP 传入的本次证据始终压过缓存值。`status` 与 `contentType` 必须来自**同一次 attempt 的同一个 HTTP Response**：结构化 JSON 的 401/403/429/503 判 `api`（供应商在应答，PVP 继续原生重试，不停泊）；content-type 虽写 `application/json` 但响应体预览是 HTML 的关站页，会被清掉 json 标记并继续 park 探测；**没有拿到本次 HTTP Response 时两者都缺省，绝不继承更早响应的 status/content-type**。`after_provider_response` 每次都会用当前响应覆盖缓存，`before_provider_request` 在下次请求前清空，真实模型切换（`bindModel` 判定改变）也会清空；重新绑定同一模型不清空，但下一次 `before_provider_request` 仍会清掉，因此不会把更早一次响应的 status/content-type 误当成当前失败的证据。
 
+OMP 19 的错误文本也可能使用 `<status> <body>`（没有冒号），本构建同时识别新旧格式。若宿主已把 JSON 错误体改写成普通错误摘要，且调用方没有提供本次 `status`/`contentType`，看门狗无法从摘要证明原响应是 JSON：保守执行探测，不把纯文本当作结构化响应。PVP 仍应提供同一次失败响应的元数据。
+
 **没有 PVP 时**：看门狗在 `turn_end` 观察到 `stopReason === "error"` 的失败回合后自行进入探测，只观测与恢复，不阻塞回合。`stopReason === "aborted"` 只取消 gate、保持静默——用户主动停止不是接口证据，不能变成探测流量。
 
 **OMP 原生回退**：已启用看门狗后，A 回退到 B、B 后续接口故障会自动唤醒，并探测 B 的地址；`status`、`check` 与重新 `on` 也使用实际请求模型。显式 `/wakeguard url <url>` 仍优先于模型推导。无需监听特定回退事件或手动切模型。配套 PVP 的 `/pvp on` 会临时禁用宿主原生回退；本回退链路适用于 PVP 关闭时，不改变该策略。看门狗仍默认关闭，需先 `/wakeguard`（或 `/wakeguard on`）。
@@ -147,6 +149,28 @@ URL 推导：取模型 `baseUrl`，剥掉已知端点后缀（`/chat/completions
 ---
 
 ## 已验证（仅本工作流实际跑过的）
+
+### 19.3.0 兼容性回归（0.1.4）
+
+以 [官方 v19.3.0 发布](https://github.com/can1357/oh-my-pi/releases/tag/v19.3.0) 为目标，开发 SDK 固定到 19.3.0，peer 范围保留 18.4.1 起的旧版本并扩展到 `<20.0.0`；显式声明 Node 类型，不再依赖宿主 SDK 间接引入运行时全局类型。
+
+`npm run test:probe` 覆盖冒号/空格错误格式、JSON 401/403/429/503、HTML 网关、旧版括号格式与无结构证据边界。`npm run test:fallback` 在隔离的真实 OMP RPC 子进程中覆盖原生回退、JSON/HTML 503、当前模型命令、开关静默、恢复后停止探测及 EventBus 停泊/一次释放/abort/off。
+
+本轮使用校验过官方 SHA-256 的 Windows x64 `omp/19.3.0`，供应商均为本地 HTTP fixture，实际结果：
+
+| 检查 | 结果 |
+| :--- | :--- |
+| `npm run typecheck` | 退出码 0，使用 19.3.0 SDK |
+| `npm run test:probe` | 12 项通过，退出码 0 |
+| `OMP_EXECUTABLE=<官方19.3.0可执行文件> npm run test:fallback` | 退出码 0；原始 JSON 503 没有触发探针，HTML 503 判为 outage；EventBus 结果为恢复 `true`、JSON 错误放行 `true`、取消 `false`，off 不写 wait |
+| 资源释放 | RPC 子进程退出码 0、PID 消失、两个 fixture 端口均拒绝连接 |
+
+
+两个 CLI 驱动使用 `--tools ""` 禁用模型工具；不能再将 `--no-tools` 与 `-e` 组合，新宿主会直接拒绝启动。
+
+EventBus 场景使用协议调用 fixture，不等同于真实 `omp-unlimited-pvp` 集成。下方 18.4.1 的 PVP 验收为历史记录，不能当作 19.3.0 的验收结果。
+
+### 18.4.1 历史验收
 
 在真实 bundled OMP CLI **18.4.1** 与真实 `omp-unlimited-pvp` 上，以本地受控 HTTP fixture 完成：实际供应商响应与命令输入是 fixture，断言打在真实 `omp` 子进程上；不使用外部供应商或真实凭据。
 
@@ -180,13 +204,14 @@ npm run typecheck     # tsc --noEmit
 npm run build         # tsc，输出 dist/
 node test/omp-cli-wakeguard.mjs   # 端到端harness入口（见下）
 node test/fallback-cli.mjs        # 真实 OMP 原生回退与备用接口故障回归
+npm run test:probe               # provider 错误格式与分类回归（Node 22.6+）
 ```
 
 `test/omp-cli-wakeguard.mjs` 是真实 OMP CLI + 真实 `omp-unlimited-pvp` 的 harness 入口：只有供应商（本地 HTTP fixture）和命令输入是 fixture，断言都打在真实 `omp` 子进程上；它按 `omp-unlimited-pvp` 目录解析同名 SDK 副本，因此两个仓库需并列。
 
 `npm run test:fallback` 默认启动本仓依赖中的 bundled OMP CLI，独立运行、不依赖 PVP 仓库。可用 `OMP_EXECUTABLE` 指定实际宿主可执行文件、`WAKEGUARD_EXTENSION` 指定待验收的安装入口、`WAKEGUARD_EVIDENCE_DIR` 指定本地证据目录；默认日志只写入被忽略的 `goal-1/evidence/`。只注册两个 loopback 供应商，使用隔离 agent 目录，不读取真实凭据、不修改用户回退设置；结束时清理临时目录、子进程与监听端口。
 
-`package.json` 的 `scripts` 为 `build` / `typecheck` / `test:fallback`；`files` 为 `src` / `dist` / `README.md`，`omp.extensions` 与 `pi.extensions` 均指向 `./src/index.ts`。
+`package.json` 的 `scripts` 为 `build` / `typecheck` / `test:probe` / `test:fallback`；`files` 为 `src` / `dist` / `README.md`，`omp.extensions` 与 `pi.extensions` 均指向 `./src/index.ts`。
 
 ---
 

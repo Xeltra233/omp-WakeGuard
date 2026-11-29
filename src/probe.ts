@@ -197,8 +197,8 @@ const API_PATTERNS: RegExp[] = [
   /overloaded/i,
 ];
 
-/** A provider error message of the shape `${status}: ${body}` (Pi's own form). */
-const STATUS_LEADING = /^\s*([45]\d{2})\s*:\s*/;
+/** Provider HTTP errors use `${status}: ${body}` or OMP 19's `${status} ${body}`. */
+const STATUS_LEADING = /^\s*([45]\d{2})(?:\s*:\s*|\s+)/;
 /** The other Pi form: `${label} (${status}): ${body}`. */
 const STATUS_PARENTHESIZED = /^\s*[^()\n]{0,64}?\(([45]\d{2})\)\s*:\s*/;
 /** Pi truncates long provider bodies with this suffix before they reach us. */
@@ -216,9 +216,9 @@ export interface FailureEnvelope {
  *
  * Built-in providers do not report a failed response through
  * `after_provider_response`; the only trace left is the message Pi formats as
- * `<status>: <body>` (or `<label> (<status>): <body>`). When the body is a JSON
- * envelope the API itself answered — auth, quota or an upstream 503 — which is
- * a provider-level failure, not an unreachable endpoint. An HTML body on the
+ * `<status>: <body>`, `<status> <body>`, or `<label> (<status>): <body>`. A JSON
+ * envelope proves the API itself answered — auth, quota or an upstream 503 —
+ * which is a provider-level failure, not an unreachable endpoint. An HTML body on the
  * same status is a gateway page and stays an outage signal.
  */
 export function parseFailureEnvelope(message: string): FailureEnvelope {
