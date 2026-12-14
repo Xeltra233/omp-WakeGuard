@@ -30,6 +30,20 @@ test("unstructured or malformed messages never prove a JSON response", () => {
   }
 });
 
+test("OMP client errors with provider fields do not need a classification probe", () => {
+  const errorMessage = "401 Incorrect API key provided (type=invalid_request_error param=fixture_structured_error)";
+  assert.equal(classifyFailure({ errorMessage }), "api");
+  assert.equal(classifyFailure({ errorMessage: "429 Quota exceeded (type=rate_limit_error)" }), "api");
+  assert.equal(classifyFailure({ status: 401, contentType: "text/html", errorMessage }), "unknown");
+});
+
+test("a plain, malformed or gateway response is not a normalized client error", () => {
+  for (const errorMessage of ["401 Incorrect API key provided", "401 Unauthorized (type=)", "403 <html>Denied</html> (type=auth)"]) {
+    assert.equal(classifyFailure({ errorMessage }), "unknown");
+  }
+  assert.equal(classifyFailure({ errorMessage: "503 Service Unavailable (type=gateway)" }), "outage");
+});
+
 test("same-attempt JSON metadata takes precedence over normalized error text", () => {
   assert.equal(classifyFailure({ status: 503, contentType: "application/json", errorMessage: "503 upstream unavailable" }), "api");
 });

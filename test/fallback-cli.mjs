@@ -30,14 +30,19 @@ await mkdir(evidence, { recursive: true });
 const work = await mkdtemp(join(tmpdir(), "wakeguard-fallback-"));
 
 async function endpoint(name, model) {
-  const state = { healthy: true, quota: false, jsonFailure: false, gets: [], posts: [] };
+  const state = { healthy: true, quota: false, jsonFailure: false, gets: [], hostGets: 0, posts: [] };
   const html = "<html><body>503 Service Unavailable</body></html>";
   const server = createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     if (req.url === "/v1/models" && req.method === "GET") {
       const status = state.healthy ? 200 : 503;
-      state.gets.push({ at: Date.now() - started, status });
+      // OMP also calls /models to identify the serving engine, even while WakeGuard is off.
+      if (req.headers["user-agent"]?.startsWith("omp-wakeguard/")) {
+        state.gets.push({ at: Date.now() - started, status });
+      } else {
+        state.hostGets += 1;
+      }
       res.writeHead(status, { "content-type": state.healthy ? "application/json" : "text/html" });
       res.end(state.healthy ? JSON.stringify({ object: "list", data: [{ id: model }] }) : html);
     } else if (req.url === "/v1/chat/completions" && req.method === "POST") {
@@ -175,13 +180,16 @@ try {
   await wait(() => fixtureEvents().some((event) => event.event === "ready"), "real OMP session ready");
   record("READY", { pid: child.pid });
   assert.match((await status()).message, /state:\s*off/i);
+  record("LOADED_OFF", { hostGets: endpoints.map(({ state }) => state.hostGets), probes: endpoints.map(({ state }) => state.gets.length) });
   assert.equal(primary.state.gets.length, 0);
   assert.equal(backup.state.gets.length, 0);
   // Loaded-but-unused: the footer slot must stay unclaimed while the watchdog is off.
   assert.equal(footerTexts().length, 0, "An unused wakeguard must not occupy the footer before the toggle");
   // Bare `/wakeguard` is the mode switch: off -> on probes immediately.
   await notice("/wakeguard");
-  await wait(() => primary.state.gets.at(-1)?.status === 200, "initial primary probe from the bare toggle");
+  await wait(() => primary.state.gets[0]?.status === 200, "initial primary probe from the bare toggle");
+  assert.equal(primary.state.gets.length, 1, "The first toggle must send exactly one probe");
+  assert.equal(backup.state.gets.length, 0, "The first toggle must not probe the backup");
   assert.match((await status()).message, /state:\s*(probing|sleeping)/i);
   // ... and the same bare command turns it back off, silently.
   await notice("/wakeguard");

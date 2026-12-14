@@ -39,7 +39,8 @@
     "@oh-my-pi/pi-coding-agent": ">=18.4.1 <20.0.0"
   },
   "devDependencies": {
-    "@oh-my-pi/pi-coding-agent": "19.3.0",
+    "@oh-my-pi/pi-coding-agent": "19.6.1",
+    "@types/bun": "1.4.5",
     "@types/node": "^22.20.7",
     "typescript": "^5.8.0"
   }

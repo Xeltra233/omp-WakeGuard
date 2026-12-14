@@ -5,7 +5,7 @@ OMP（oh-my-pi）的模型接口看门狗扩展，是 [pi-wakeguard](https://git
 探测、分类与状态机三个模块与 Pi 版为同逻辑独立构建，差异只在宿主表面（OMP 的事件名与 EventBus）；不跨目录共享源文件。
 
 - 包名：`omp-wakeguard`（版本 `0.1.4`），`type: module`，扩展入口 `./src/index.ts`
-- 宿主：`@oh-my-pi/pi-coding-agent`（`peerDependencies`：`>=18.4.1 <20.0.0`；开发依赖 19.3.0）
+- 宿主：`@oh-my-pi/pi-coding-agent`（`peerDependencies`：`>=18.4.1 <20.0.0`；开发依赖 19.6.1）
 - 许可：MIT
 
 ---
@@ -129,7 +129,7 @@ URL 推导：取模型 `baseUrl`，剥掉已知端点后缀（`/chat/completions
 
 **响应元数据优先级（按当前 src，不复用上一响应）**：分类时 `status = input.status ?? lastStatus`、`contentType = input.contentType ?? lastContentType`——即 PVP 在同一次失败响应上取证的字段优先，事件缓存的 `lastStatus`/`lastContentType` 只是无 PVP 时的兜底；有 PVP 时 PVP 传入的本次证据始终压过缓存值。`status` 与 `contentType` 必须来自**同一次 attempt 的同一个 HTTP Response**：结构化 JSON 的 401/403/429/503 判 `api`（供应商在应答，PVP 继续原生重试，不停泊）；content-type 虽写 `application/json` 但响应体预览是 HTML 的关站页，会被清掉 json 标记并继续 park 探测；**没有拿到本次 HTTP Response 时两者都缺省，绝不继承更早响应的 status/content-type**。`after_provider_response` 每次都会用当前响应覆盖缓存，`before_provider_request` 在下次请求前清空，真实模型切换（`bindModel` 判定改变）也会清空；重新绑定同一模型不清空，但下一次 `before_provider_request` 仍会清掉，因此不会把更早一次响应的 status/content-type 误当成当前失败的证据。
 
-OMP 19 的错误文本也可能使用 `<status> <body>`（没有冒号），本构建同时识别新旧格式。若宿主已把 JSON 错误体改写成普通错误摘要，且调用方没有提供本次 `status`/`contentType`，看门狗无法从摘要证明原响应是 JSON：保守执行探测，不把纯文本当作结构化响应。PVP 仍应提供同一次失败响应的元数据。
+OMP 19 的错误文本也可能使用 `<status> <body>`（没有冒号），本构建同时识别新旧格式。若宿主把 JSON 客户端错误改成 `401 … (type=invalid_request_error param=…)` 这样的 4xx 摘要，且没有本次响应元数据，看门狗会按供应商错误处理，不再额外探测。只有状态码和普通文字的 4xx 仍需探测；HTML 网关页和非 JSON 的 5xx 不按这种摘要放行。PVP 仍应提供同一次失败响应的元数据。
 
 **没有 PVP 时**：看门狗在 `turn_end` 观察到 `stopReason === "error"` 的失败回合后自行进入探测，只观测与恢复，不阻塞回合。`stopReason === "aborted"` 只取消 gate、保持静默——用户主动停止不是接口证据，不能变成探测流量。
 
@@ -150,13 +150,19 @@ OMP 19 的错误文本也可能使用 `<status> <body>`（没有冒号），本�
 
 ## 已验证（仅本工作流实际跑过的）
 
-### 19.3.0 兼容性回归（0.1.4）
+### OMP 19.6 兼容性回归
 
-以 [官方 v19.3.0 发布](https://github.com/can1357/oh-my-pi/releases/tag/v19.3.0) 为目标，开发 SDK 固定到 19.3.0，peer 范围保留 18.4.1 起的旧版本并扩展到 `<20.0.0`；显式声明 Node 类型，不再依赖宿主 SDK 间接引入运行时全局类型。
+开发 SDK 使用 [19.6.1](https://github.com/can1357/oh-my-pi/releases/tag/v19.6.1)，类型检查同时加载 Node 和 Bun 的类型声明。`npm run test:fallback` 在本机 `omp/19.6.0` 和 SDK 自带的 `omp/19.6.1` 上验证原生回退、备用接口故障与恢复、命令切换和 EventBus 停泊与取消。
+
+[从 OMP 19.4.2 开始](https://github.com/can1357/oh-my-pi/blob/v19.6.1/packages/coding-agent/CHANGELOG.md#1942---2026-12-03)，宿主可能自行请求 `/models` 来识别自定义 OpenAI 兼容接口的服务类型。两个 CLI 测试只把 `User-Agent` 以 `omp-wakeguard/` 开头的 GET 计为看门狗探测。关闭时必须为零，首次开启时只探测当前接口一次。
+
+真实 PVP 联测使用 OMP 19.6.1、[omp-unlimited-pvp 0.3.3](https://github.com/Xeltra233/omp-unlimited-pvp/tree/cab1aa361f8be3cba0808ee426b66c05e1dd070b) 和本地 HTTP 供应商，覆盖默认关闭、关站探测节律、恢复、JSON 401/503 以及停泊时关闭。此结果只针对该组合，不改变 PVP 声明的宿主版本范围。
+
+### 19.3.0 历史回归（0.1.4）
 
 `npm run test:probe` 覆盖冒号/空格错误格式、JSON 401/403/429/503、HTML 网关、旧版括号格式与无结构证据边界。`npm run test:fallback` 在隔离的真实 OMP RPC 子进程中覆盖原生回退、JSON/HTML 503、当前模型命令、开关静默、恢复后停止探测及 EventBus 停泊/一次释放/abort/off。
 
-本轮使用校验过官方 SHA-256 的 Windows x64 `omp/19.3.0`，供应商均为本地 HTTP fixture，实际结果：
+当时使用校验过官方 SHA-256 的 Windows x64 `omp/19.3.0`，供应商均为本地 HTTP fixture，实际结果：
 
 | 检查 | 结果 |
 | :--- | :--- |
@@ -209,7 +215,7 @@ npm run test:probe               # provider 错误格式与分类回归（Node 2
 
 `test/omp-cli-wakeguard.mjs` 是真实 OMP CLI + 真实 `omp-unlimited-pvp` 的 harness 入口：只有供应商（本地 HTTP fixture）和命令输入是 fixture，断言都打在真实 `omp` 子进程上；它按 `omp-unlimited-pvp` 目录解析同名 SDK 副本，因此两个仓库需并列。
 
-`npm run test:fallback` 默认启动本仓依赖中的 bundled OMP CLI，独立运行、不依赖 PVP 仓库。可用 `OMP_EXECUTABLE` 指定实际宿主可执行文件、`WAKEGUARD_EXTENSION` 指定待验收的安装入口、`WAKEGUARD_EVIDENCE_DIR` 指定本地证据目录；默认日志只写入被忽略的 `goal-1/evidence/`。只注册两个 loopback 供应商，使用隔离 agent 目录，不读取真实凭据、不修改用户回退设置；结束时清理临时目录、子进程与监听端口。
+`npm run test:fallback` 默认用 Bun 1.4.4 或更高版本启动本仓依赖中的 OMP CLI，独立运行、不依赖 PVP 仓库。没有安装 Bun 时，可用 `OMP_EXECUTABLE` 指定独立版 `omp` 可执行文件。`WAKEGUARD_EXTENSION` 指定待验收的安装入口，`WAKEGUARD_EVIDENCE_DIR` 指定本地证据目录。只注册两个 loopback 供应商，使用隔离 agent 目录，不读取真实凭据、不修改用户回退设置；结束时清理临时目录、子进程与监听端口。
 
 `package.json` 的 `scripts` 为 `build` / `typecheck` / `test:probe` / `test:fallback`；`files` 为 `src` / `dist` / `README.md`，`omp.extensions` 与 `pi.extensions` 均指向 `./src/index.ts`。
 

@@ -120,9 +120,12 @@ async function startEndpoint(options = {}) {
       return;
     }
     if (path.endsWith("/models")) {
-      state.probes += 1;
-      if (state.chats > 0) state.probesAfterFirstChat += 1;
-      state.probeTimes.push(Date.now());
+      // OMP's own /models discovery must not affect probe counts or cadence.
+      if (req.method === "GET" && req.headers["user-agent"]?.startsWith("omp-wakeguard/")) {
+        state.probes += 1;
+        if (state.chats > 0) state.probesAfterFirstChat += 1;
+        state.probeTimes.push(Date.now());
+      }
       if (!state.healthy) {
         res.writeHead(503, { "content-type": "text/html" });
         res.end(outageBody);
@@ -378,6 +381,7 @@ if (enabled("structured-401")) assert.equal(structured.code, 0, "PVP's own retry
 if (enabled("structured-401")) assert.equal(structured.chats, 2, "one structured failure + exactly one native retry");
 if (enabled("structured-401")) assert.match(structured.stdout, /FIXTURE_OK/);
 if (enabled("structured-401")) assert.ok(structured.probes <= 1, `a JSON provider error must not start an outage loop (probes=${structured.probes})`);
+if (enabled("structured-401")) assert.equal(structured.probesAfterFirstChat, 0, "a normalized 401 must not trigger another probe");
 
 if (enabled("structured-503-json")) assert.equal(structuredJson.timedOut, false, "structured JSON 503 run must finish, never park");
 if (enabled("structured-503-json")) assert.equal(structuredJson.code, 0, "the native retry must carry a JSON 503 to success");

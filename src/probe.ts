@@ -201,6 +201,8 @@ const API_PATTERNS: RegExp[] = [
 const STATUS_LEADING = /^\s*([45]\d{2})(?:\s*:\s*|\s+)/;
 /** The other Pi form: `${label} (${status}): ${body}`. */
 const STATUS_PARENTHESIZED = /^\s*[^()\n]{0,64}?\(([45]\d{2})\)\s*:\s*/;
+/** OMP's HTTP inspector can flatten a JSON client error to a message plus these ordered fields. */
+const OMP_CLIENT_ERROR = /^4\d{2} [^<>{}\r\n]+ \(type=[\w.-]+(?: param=[\w.-]+(?: code=[\w.-]+)?)?\)$/;
 /** Pi truncates long provider bodies with this suffix before they reach us. */
 const TRUNCATION_SUFFIX = /\s*\.\.\.\s*\[truncated \d+ chars\]\s*$/;
 
@@ -240,8 +242,8 @@ export function parseFailureEnvelope(message: string): FailureEnvelope {
  * error page copied into a JSON error body must not be read as "the site is
  * down". Only without that evidence does transport wording decide, and a
  * dropped connection must not be mistaken for the previous request's 200. A
- * non-JSON 5xx (HTML gateway page) is an outage; a non-JSON 4xx is `unknown`
- * and the caller runs one classification probe.
+ * non-JSON 5xx (HTML gateway page) is an outage. A 4xx without JSON or
+ * OMP's provider fields is `unknown` and needs one classification probe.
  *
  * A bare "timeout" word is deliberately not an outage signal — providers emit
  * it for their own upstream stalls.
@@ -266,6 +268,8 @@ export function classifyFailure(input: FailureInput): FailureKind {
 
   if (hasResponse) {
     if (status! >= 500) return "outage";
+    // Only use the summary on the message-only path, never over wire evidence.
+    if (!recorded && !contentType && OMP_CLIENT_ERROR.test(message)) return "api";
     return "unknown";
   }
 
